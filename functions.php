@@ -1,6 +1,6 @@
 <?php
 // functions.php
-define('SYSTEM_VERSION', 'v1.6.82');
+define('SYSTEM_VERSION', 'v1.6.83');
 
 
 
@@ -366,7 +366,7 @@ function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadTy
         $roleGroup = in_array($senderRole, ['admin', 'accountant'], true) ? 'admin' : ($senderRole ?: 'client');
         $msg = trim((string)$messageText) !== '' ? (string)$messageText : '（ファイルが送信されました）';
 
-        ensureChatEmailQueueTable($pdo);
+        // トランザクション内でのDDL(CREATE TABLE)による暗黙COMMITを防ぐため、ここではDMLのみ実行
         $stmtQ = $pdo->prepare("
             INSERT INTO chat_email_queue (project_id, thread_type, sender_role_group, sender_id, message_text, send_after, updated_at)
             VALUES (:pid, :thread, :rgroup, :sid, :msg, DATE_ADD(NOW(), INTERVAL 10 MINUTE), NOW())
