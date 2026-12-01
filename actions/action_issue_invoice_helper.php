@@ -152,6 +152,9 @@ function issuePrimaryInvoiceHelper($pdo, $project_id, $user_id, $invoice_rate = 
         if ($is_local_transaction) {
             $pdo->commit();
         }
+        if (function_exists('sendChatEmailNotification')) {
+            sendChatEmailNotification($project_id, $user_id, 'admin', 'client_admin', $msg, $pdo);
+        }
     } catch (Exception $e) {
         if ($is_local_transaction && $pdo->inTransaction()) {
             $pdo->rollBack();
@@ -333,6 +336,9 @@ function issueFinalInvoiceHelper($pdo, $project_id, $user_id) {
 
         if ($is_local_transaction) {
             $pdo->commit();
+        }
+        if (function_exists('sendChatEmailNotification')) {
+            sendChatEmailNotification($project_id, $user_id, 'admin', 'client_admin', $msg, $pdo);
         }
     } catch (Exception $e) {
         if ($is_local_transaction && $pdo->inTransaction()) {

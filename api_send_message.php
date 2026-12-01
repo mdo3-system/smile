@@ -123,8 +123,9 @@ if ($success) {
         $stmtUpdateChatAt = $pdo->prepare("UPDATE projects SET last_manual_chat_at = NOW() WHERE id = :pid");
         $stmtUpdateChatAt->execute(['pid' => (int)$projectId]);
 
-        // 新着メッセージのメール通知配信（双方向）
-        sendChatEmailNotification((int)$projectId, (int)$_SESSION['user_id'], $_SESSION['role'], $threadType, $messageText, $pdo);
+        // 新着メッセージのメール通知予約（最後の入力から10分後に送信）
+        $notifyText = trim((string)$messageText) !== '' ? $messageText : '（ファイルが添付されました）';
+        sendChatEmailNotification((int)$projectId, (int)$_SESSION['user_id'], $_SESSION['role'], $threadType, $notifyText, $pdo);
     } catch (\Exception $e) {
         error_log("Failed to send chat email notification: " . $e->getMessage());
     }

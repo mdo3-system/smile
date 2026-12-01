@@ -1,6 +1,6 @@
 <?php
 // functions.php
-define('SYSTEM_VERSION', 'v1.6.81');
+define('SYSTEM_VERSION', 'v1.6.82');
 
 
 
@@ -315,10 +315,84 @@ function getAdminNotificationEmails($pdo) {
     }
 }
 
+function ensureChatEmailQueueTable($pdo) {
+    static $checked = false;
+    if ($checked || !$pdo) return;
+    try {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS chat_email_queue (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                project_id INT NOT NULL,
+                thread_type VARCHAR(64) NOT NULL,
+                sender_role_group VARCHAR(32) NOT NULL,
+                sender_id INT NOT NULL DEFAULT 0,
+                message_text TEXT,
+                send_after DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                UNIQUE KEY uniq_queue (project_id, thread_type, sender_role_group),
+                KEY idx_send_after (send_after)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+        $checked = true;
+    } catch (Exception $e) {
+        // ignore
+    }
+}
+
 /**
- * チャット新着メッセージのメール通知を関係者に送信する（双方向）
+ * チャット新着メッセージのメール通知を予約する（最後の入力から10分後に送信）
+ * $immediate = true の場合は即時送信を行う
  */
-function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadType, $messageText, $pdo = null) {
+function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadType, $messageText, $pdo = null, $immediate = false) {
+    if (!$pdo) {
+        global $pdo;
+    }
+    if (!$pdo) return;
+
+    if ($immediate) {
+        sendChatEmailNotificationNow($projectId, $senderId, $senderRole, $threadType, $messageText, $pdo);
+        return;
+    }
+
+    try {
+        if ($senderId) {
+            $stmtSender = $pdo->prepare("SELECT role FROM users WHERE id = :uid LIMIT 1");
+            $stmtSender->execute(['uid' => (int)$senderId]);
+            $dbRole = $stmtSender->fetchColumn();
+            if (!empty($dbRole)) {
+                $senderRole = $dbRole;
+            }
+        }
+        $roleGroup = in_array($senderRole, ['admin', 'accountant'], true) ? 'admin' : ($senderRole ?: 'client');
+        $msg = trim((string)$messageText) !== '' ? (string)$messageText : '（ファイルが送信されました）';
+
+        ensureChatEmailQueueTable($pdo);
+        $stmtQ = $pdo->prepare("
+            INSERT INTO chat_email_queue (project_id, thread_type, sender_role_group, sender_id, message_text, send_after, updated_at)
+            VALUES (:pid, :thread, :rgroup, :sid, :msg, DATE_ADD(NOW(), INTERVAL 10 MINUTE), NOW())
+            ON DUPLICATE KEY UPDATE
+                sender_id = VALUES(sender_id),
+                message_text = VALUES(message_text),
+                send_after = DATE_ADD(NOW(), INTERVAL 10 MINUTE),
+                updated_at = NOW()
+        ");
+        $stmtQ->execute([
+            'pid'    => (int)$projectId,
+            'thread' => (string)$threadType,
+            'rgroup' => $roleGroup,
+            'sid'    => (int)$senderId,
+            'msg'    => $msg,
+        ]);
+    } catch (Exception $e) {
+        error_log("Queue chat email failed, falling back to immediate send: " . $e->getMessage());
+        sendChatEmailNotificationNow($projectId, $senderId, $senderRole, $threadType, $messageText, $pdo);
+    }
+}
+
+/**
+ * チャット新着メッセージのメール通知を即時送信する（双方向・Cronおよび即時通知用）
+ */
+function sendChatEmailNotificationNow($projectId, $senderId, $senderRole, $threadType, $messageText, $pdo = null) {
     if (!$pdo) {
         global $pdo;
     }
@@ -337,6 +411,7 @@ function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadTy
                 $senderName = trim(($senderUser['company_name'] ?? '') . ' ' . ($senderUser['contact_name'] ?? '')) ?: "依頼主";
             }
         }
+        $isSenderAdminSide = in_array($senderRole, ['admin', 'accountant'], true);
 
         // プロジェクト名と依頼主会社IDを取得
         $stmtProj = $pdo->prepare("SELECT project_name, client_id FROM projects WHERE id = :pid");
@@ -349,8 +424,8 @@ function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadTy
 
         // スレッドタイプが依頼主⇄管理者チャット（client_admin...）の場合
         if (strpos($threadType, 'client_admin') === 0 || $threadType === 'client_admin') {
-            // 送信者が管理者 ➔ 依頼主（全スタッフ）に通知
-            if ($senderRole === 'admin') {
+            // 送信者が管理者・経理 ➔ 依頼主（全スタッフ）に通知
+            if ($isSenderAdminSide) {
                 $emails = getCompanyNotificationEmails($client_company_id, $pdo);
                 if (!empty($emails)) {
                     $subject = "【設計サポート】案件「{$project_name}」に新着メッセージがあります";
@@ -390,8 +465,8 @@ function sendChatEmailNotification($projectId, $senderId, $senderRole, $threadTy
         }
         // スレッドタイプが協力業者⇄管理者チャット（sub_admin）の場合
         elseif ($threadType === 'sub_admin') {
-            // 送信者が管理者 ➔ 協力業者（全スタッフ）に通知
-            if ($senderRole === 'admin') {
+            // 送信者が管理者・経理 ➔ 協力業者（全スタッフ）に通知
+            if ($isSenderAdminSide) {
                 $stmtSubId = $pdo->prepare("SELECT subcontractor_id FROM subcontractor_orders WHERE project_id = :pid ORDER BY id DESC LIMIT 1");
                 $stmtSubId->execute(['pid' => (int)$projectId]);
                 $sub_id = $stmtSubId->fetchColumn();

@@ -241,6 +241,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'sid' => $_SESSION['user_id'],
                     'msg' => $msg_text
                 ]);
+                if (function_exists('sendChatEmailNotification')) {
+                    sendChatEmailNotification($project_id, $_SESSION['user_id'], $_SESSION['role'] ?? 'admin', 'client_admin', $msg_text, $pdo);
+                }
             }
         }
 

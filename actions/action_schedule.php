@@ -221,7 +221,7 @@ if ($action === 'update_schedule_wish') {
                 'thread' => $thread_type,
                 'msg' => $chat_msg
             ]);
-            if (!empty($should_send_wish_email) && function_exists('sendChatEmailNotification')) {
+            if (function_exists('sendChatEmailNotification')) {
                 sendChatEmailNotification($project_id, $_SESSION['user_id'] ?? 1, $_SESSION['role'] ?? 'client', $thread_type, $chat_msg, $pdo);
             }
 

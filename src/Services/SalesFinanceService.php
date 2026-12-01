@@ -243,6 +243,8 @@ class SalesFinanceService {
                         'sid' => $sender_id,
                         'msg' => $msg_text
                     ]);
+                    require_once __DIR__ . '/../../functions.php';
+                    sendChatEmailNotification($project_id, $sender_id, 'admin', 'client_admin', $msg_text, $this->pdo);
                 }
             }
             
@@ -299,6 +301,8 @@ class SalesFinanceService {
                     'sid' => $sender_id,
                     'msg' => $msg_text
                 ]);
+                require_once __DIR__ . '/../../functions.php';
+                sendChatEmailNotification((int)$order_info['project_id'], $sender_id, 'admin', 'sub_admin', $msg_text, $this->pdo);
             }
             
             $this->pdo->commit();

@@ -189,12 +189,16 @@ if ($action === 'save_client_specs_draft' || $action === 'request_design_start' 
         }
 
         if ($action === 'replace_documents') {
+            $replace_msg = "【図書追加・差し替え通知】\n不足図書の追加、または既存ファイルの差し替えが行われました。ファイル一覧をご確認ください。";
             $stmtMsg = $pdo->prepare("INSERT INTO messages (project_id, sender_id, thread_type, message_text) VALUES (:pid, :sid, 'client_admin', :msg)");
             $stmtMsg->execute([
                 'pid' => $project_id,
                 'sid' => $_SESSION['user_id'],
-                'msg' => "【図書追加・差し替え通知】\n不足図書の追加、または既存ファイルの差し替えが行われました。ファイル一覧をご確認ください。"
+                'msg' => $replace_msg
             ]);
+            if (function_exists('sendChatEmailNotification')) {
+                sendChatEmailNotification($project_id, $_SESSION['user_id'], $_SESSION['role'] ?? 'client', 'client_admin', $replace_msg, $pdo);
+            }
         }
 
         $project_info = $project;

@@ -156,6 +156,10 @@ try {
 
     $pdo->commit();
 
+    if (function_exists('sendChatEmailNotification')) {
+        sendChatEmailNotification($project_id, $_SESSION['user_id'], $_SESSION['role'] ?? 'admin', 'client_admin', $msg, $pdo);
+    }
+
     header('Content-Type: application/json');
     echo json_encode([
         'success' => true,
