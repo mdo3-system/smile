@@ -281,13 +281,17 @@ if ($action === 'submit_client_checkback') {
     $checkback_text = trim($_POST['checkback_text'] ?? '');
     $tab = $_POST['tab'] ?? '';
     $thread_type = ($tab === 'permit' || $tab === '') ? 'client_admin_permit' : 'client_admin_' . $tab;
-    $target_file = trim($_POST['target_file'] ?? '');
+    $target_file_custom = trim($_POST['target_file_custom'] ?? '');
+    $target_file = ($target_file_custom !== '') ? $target_file_custom : trim($_POST['target_file'] ?? '');
 
     $drive_file_id = null;
     $file_uploaded = false;
     $file_type = null;
 
-    if (isset($_FILES['checkback_file']) && $_FILES['checkback_file']['error'] === UPLOAD_ERR_OK) {
+    if (isset($_FILES['checkback_file']) && $_FILES['checkback_file']['error'] !== UPLOAD_ERR_NO_FILE) {
+        if ($_FILES['checkback_file']['error'] !== UPLOAD_ERR_OK) {
+            die("添付ファイルのアップロードに失敗しました (エラーコード: " . intval($_FILES['checkback_file']['error']) . ")。ファイルサイズをご確認ください。");
+        }
         require_once __DIR__ . '/../google_drive_client.php';
         $file_tmp  = $_FILES['checkback_file']['tmp_name'];
         $file_name = $_FILES['checkback_file']['name'];

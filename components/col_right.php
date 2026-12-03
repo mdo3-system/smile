@@ -134,13 +134,19 @@
                             $uploaded_file_names = [];
                             foreach ($files_by_cat as $cat => $files) {
                                 foreach ($files as $f) {
-                                    $uploaded_file_names[] = $f['file_name'];
+                                    if (!empty($f['file_name']) && $f['file_name'] !== '【他ファイルに記載】') {
+                                        $uploaded_file_names[] = $f['file_name'];
+                                    }
                                 }
                             }
                             try {
                                 $stmtAllCenter = $pdo->prepare("SELECT file_name FROM project_files WHERE project_id = :pid AND is_latest = 1 ORDER BY id DESC");
                                 $stmtAllCenter->execute(['pid' => $project_id]);
-                                while ($row = $stmtAllCenter->fetch(PDO::FETCH_ASSOC)) { $uploaded_file_names[] = $row['file_name']; }
+                                while ($row = $stmtAllCenter->fetch(PDO::FETCH_ASSOC)) {
+                                    if (!empty($row['file_name']) && $row['file_name'] !== '【他ファイルに記載】') {
+                                        $uploaded_file_names[] = $row['file_name'];
+                                    }
+                                }
                                 $uploaded_file_names = array_unique($uploaded_file_names);
                                 foreach ($uploaded_file_names as $fname) {
                                     echo '<option value="' . htmlspecialchars($fname, ENT_QUOTES) . '">📎 ' . htmlspecialchars($fname, ENT_QUOTES) . '</option>';
@@ -170,7 +176,7 @@
 
             <!-- チェックバック（修正指示）入力・更新枠 専用ボックス -->
             <div style="margin-top:15px; padding:12px; background:#fff5f5; border:1px solid #feb2b2; border-radius:8px;">
-                <form action="project_detail.php?id=<?= $project_id ?>" method="POST" enctype="multipart/form-data" style="margin:0; display:flex; flex-direction:column; gap:8px;">
+                <form id="clientCheckbackForm" action="project_detail.php?id=<?= $project_id ?>&tab=<?= urlencode($active_tab ?? '') ?>" method="POST" enctype="multipart/form-data" style="margin:0; display:flex; flex-direction:column; gap:8px;" onsubmit="return submitClientCheckbackForm(this);">
                     <input type="hidden" name="action" value="submit_client_checkback">
                     <input type="hidden" name="tab" value="<?= htmlspecialchars($active_tab ?? '', ENT_QUOTES) ?>">
                     
@@ -179,7 +185,7 @@
                         <span style="font-size:10px; color:#9b2c2c;">※送信内容はチャットに自動UPされます</span>
                     </div>
 
-                    <div style="display:flex; gap:6px;">
+                    <div style="display:flex; flex-direction:column; gap:4px;">
                         <select name="target_file" style="width:100%; padding:4px; border:1px solid #cbd5e1; border-radius:4px; font-size:11px; color:#475569;">
                             <option value="">-- 対象図書を選択（任意） --</option>
                             <?php if (!empty($uploaded_file_names)): ?>
@@ -188,6 +194,7 @@
                                 <?php endforeach; ?>
                             <?php endif; ?>
                         </select>
+                        <input type="text" name="target_file_custom" style="width:100%; padding:4px 6px; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:4px; font-size:11px; color:#334155;" placeholder="リストにない対象図書名を手入力（例: 質疑（3）.xlsx 等）">
                     </div>
 
                     <textarea name="checkback_text" style="width:100%; min-height:70px; padding:8px; box-sizing:border-box; font-size:12px; border:1px solid #cbd5e1; border-radius:4px; resize:vertical;" placeholder="修正指示・指示内容を入力してください..."></textarea>
@@ -197,11 +204,29 @@
                             <label style="font-weight:bold; color:#475569;">📎 指示用ファイルをUP:</label>
                             <input type="file" name="checkback_file" style="font-size:11px;">
                         </div>
-                        <button type="submit" style="background:#dc3545; color:white; border:none; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;" onclick="return confirm('チェックバック（修正指示）を保存してチャットに投稿しますか？')">
+                        <button type="submit" id="btnSubmitClientCheckback" style="background:#dc3545; color:white; border:none; padding:6px 12px; border-radius:4px; font-size:11px; font-weight:bold; cursor:pointer;">
                             チェックバックを保存・チャット送信
                         </button>
                     </div>
                 </form>
+                <script>
+                function submitClientCheckbackForm(form) {
+                    const txt = (form.querySelector('textarea[name="checkback_text"]')?.value || '').trim();
+                    const fileInput = form.querySelector('input[name="checkback_file"]');
+                    const hasFile = !!(fileInput && fileInput.files && fileInput.files.length > 0);
+                    if (!txt && !hasFile) {
+                        alert('修正指示の内容、または添付ファイルを入力・選択してください。');
+                        return false;
+                    }
+                    const btn = document.getElementById('btnSubmitClientCheckback');
+                    if (btn) {
+                        if (btn.disabled) return false;
+                        btn.disabled = true;
+                        btn.textContent = '⏳ 送信中...';
+                    }
+                    return true;
+                }
+                </script>
             </div>
 
             <!-- 補正通知書・追加質疑書 専用スロット -->
