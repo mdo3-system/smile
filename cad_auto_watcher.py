@@ -378,6 +378,10 @@ def start_background_watcher():
 
 
 if __name__ == '__main__':
-    print("Running one-shot portal CAD preview sync...")
-    res = sync_pending_portal_files(limit=25)
-    print("Result:", res)
+    if '--watch' in sys.argv:
+        print("Starting standalone CAD PDF/PNG preview & forA watcher (no Port 5005)...")
+        _watcher_loop()
+    else:
+        print("Running one-shot portal CAD preview sync...")
+        res = sync_pending_portal_files(limit=25)
+        print("Result:", res)
