@@ -97,7 +97,15 @@ function renderCadComparison(data) {
     const area = results.area || {};
     const elev = results.elevation || {};
 
-    const formatNum = (val, unit) => (val !== null && val !== undefined && val !== "") ? `${val} ${unit}` : "";
+    const formatNum = (val, unit) => {
+        if (val === null || val === undefined || val === "") return "";
+        const s = String(val).trim();
+        if (!s) return "";
+        if (s.endsWith(unit) || (unit === "㎡" && (s.endsWith("m²") || s.endsWith("m2")))) {
+            return s;
+        }
+        return `${s} ${unit}`;
+    };
     const formatStr = (val) => (val !== null && val !== undefined && String(val).trim() !== "") ? String(val).trim() : "";
 
     // 抽出元の値を上書きせず参照ラベルに表示するマップ
