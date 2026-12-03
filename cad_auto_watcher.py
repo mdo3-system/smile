@@ -190,12 +190,8 @@ def sync_pending_portal_files(project_id=None, limit=10):
                     except Exception:
                         pass
 
-        # 変換完了した案件について、照合用図書が2点以上揃っていれば自動で整合性照合も事前実行・DB保存
-        for pid in touched_projects:
-            try:
-                auto_run_project_comparison(pid)
-            except Exception as ce:
-                print(f"  ⚠️ [Auto-Compare Warning] project_id={pid}: {ce}")
+        # Z840による整合性照合の自動判定は廃止（手入力運用へ移行）
+        # touched_projects はプレビュー変換完了案件の集計用にのみ保持
 
         return {
             'status': 'ok',

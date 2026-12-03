@@ -1,208 +1,95 @@
 /**
  * assets/js/cad_comparison.js
- * 建築図書 (CAD/JWW/DXF/PDF) 整合性確認・照合クライアントロジック
- * スロット最新ファイル一括自動取得 & ローカル解析連携
+ * 建築図書 整合性確認照合票（手入力・確定値・ステータス管理対応）
+ * ・過去に自動抽出された元の値 (data.results) は上書きせず「抽出: ...」として保持
+ * ・各行の手入力値・確定値・対応メモ・ステータスを DB (projects.cad_comparison_json) に保存
  */
 
-let activeCadApiUrl = "http://127.0.0.1:5005";
-const CAD_CANDIDATE_URLS = ["http://127.0.0.1:5005", "http://localhost:5005"];
+let cadComparisonState = {};
+let cadAutoSaveTimer = null;
+
+const STATUS_STYLE_MAP = {
+    "未確認": { bg: "#f8fafc", color: "#475569", border: "#cbd5e1" },
+    "質問中": { bg: "#fef3c7", color: "#b45309", border: "#f59e0b" },
+    "解決済": { bg: "#dcfce7", color: "#15803d", border: "#22c55e" },
+    "修正図面待ち": { bg: "#fee2e2", color: "#b91c1c", border: "#ef4444" }
+};
 
 document.addEventListener("DOMContentLoaded", function () {
-    // サービスの稼働確認
-    checkCadServiceStatus();
-
-    // 過去の保存データがあれば復元表示
     if (window.INITIAL_CAD_COMPARISON_DATA) {
         try {
-            const data = (typeof window.INITIAL_CAD_COMPARISON_DATA === 'string')
+            const parsed = (typeof window.INITIAL_CAD_COMPARISON_DATA === "string")
                 ? JSON.parse(window.INITIAL_CAD_COMPARISON_DATA)
                 : window.INITIAL_CAD_COMPARISON_DATA;
-            renderCadComparison(data);
+            if (parsed && typeof parsed === "object") {
+                cadComparisonState = parsed;
+            }
         } catch (e) {
-            console.error("保存済みCAD照合データのパースエラー:", e);
+            console.error("保存済み照合票データのパースエラー:", e);
         }
     }
+
+    renderCadComparison(cadComparisonState);
+    bindComparisonInputListeners();
 });
 
-// ローカルサービスの接続チェック
-async function checkCadServiceStatus() {
-    const statusEl = document.getElementById("cad_service_status");
-    const alertEl = document.getElementById("cad_service_alert");
-    if (!statusEl) return;
-
-    statusEl.innerHTML = "🔄 接続確認中...";
-    statusEl.style.background = "#e2e8f0";
-    statusEl.style.color = "#475569";
-
-    let connected = false;
-    for (const url of CAD_CANDIDATE_URLS) {
-        try {
-            const res = await fetch(`${url}/api/health`, {
-                method: "GET",
-                mode: "cors",
-                headers: { "Accept": "application/json" }
-            });
-            if (res.ok) {
-                const data = await res.json();
-                activeCadApiUrl = url;
-                connected = true;
-                statusEl.innerHTML = `🟢 ローカル解析サービス稼働中`;
-                statusEl.style.background = "#dcfce7";
-                statusEl.style.color = "#15803d";
-                if (alertEl) alertEl.style.display = "none";
-                break;
-            }
-        } catch (e) {
-            // 次の候補を試行
-        }
-    }
-
-    if (!connected) {
-        statusEl.innerHTML = "⚪ 未接続 (Port: 5005)";
-        statusEl.style.background = "#fee2e2";
-        statusEl.style.color = "#b91c1c";
-        if (alertEl) alertEl.style.display = "block";
+function setSaveBadge(state, text) {
+    const badge = document.getElementById("cad_save_status_badge");
+    if (!badge) return;
+    badge.textContent = text;
+    if (state === "saving") {
+        badge.style.background = "#dbeafe";
+        badge.style.color = "#1d4ed8";
+    } else if (state === "dirty") {
+        badge.style.background = "#fef3c7";
+        badge.style.color = "#b45309";
+    } else if (state === "error") {
+        badge.style.background = "#fee2e2";
+        badge.style.color = "#b91c1c";
+    } else {
+        badge.style.background = "#dcfce7";
+        badge.style.color = "#15803d";
     }
 }
 
-// 【メイン機能】スロット最新図書（自動変換プレビューPDF含む）または手動選択ファイルで整合性を一括照合
-async function runComparisonWorkflow() {
-    const slotFiles = window.SLOT_DOC_FILES || {};
-    const projectId = window.CAD_COMPARISON_PROJECT_ID;
+function applyStatusSelectStyle(sel) {
+    if (!sel) return;
+    const st = STATUS_STYLE_MAP[sel.value] || STATUS_STYLE_MAP["未確認"];
+    sel.style.background = st.bg;
+    sel.style.color = st.color;
+    sel.style.borderColor = st.border;
+}
 
-    const fileAppManual = document.getElementById("cad_file_app")?.files[0];
-    const fileKanaManual = document.getElementById("cad_file_kana")?.files[0];
-    const fileSecManual = document.getElementById("cad_file_sec")?.files[0];
-    const fileAreaManual = document.getElementById("cad_file_area")?.files[0];
-    const fileElevManual = document.getElementById("cad_file_elev")?.files[0];
+function bindComparisonInputListeners() {
+    const box = document.getElementById("cad_comparison_report");
+    if (!box) return;
 
-    const hasApp = !!(fileAppManual || slotFiles.app);
-    const hasAnyDrawing = !!(
-        fileKanaManual || slotFiles.kanabakari ||
-        fileSecManual || slotFiles.section ||
-        fileAreaManual || slotFiles.area ||
-        fileElevManual || slotFiles.elevation
-    );
+    const scheduleAutoSave = () => {
+        setSaveBadge("dirty", "✏️ 編集中（自動保存待機）");
+        if (cadAutoSaveTimer) clearTimeout(cadAutoSaveTimer);
+        cadAutoSaveTimer = setTimeout(() => {
+            saveManualComparisonNow(false);
+        }, 800);
+    };
 
-    if (!hasApp && !hasAnyDrawing) {
-        alert("照合対象の図書ファイルがスロットにも手動選択にも存在しません。\n①確認申請書、または②〜⑤の図面をアップロード・選択してください。");
-        return;
-    }
+    box.querySelectorAll(".cad-manual-input, .cad-confirmed-note").forEach((el) => {
+        el.addEventListener("input", scheduleAutoSave);
+        el.addEventListener("change", scheduleAutoSave);
+    });
 
-    const progressEl = document.getElementById("cad_compare_progress");
-    const btnRun = document.getElementById("btn_run_slot_compare");
-    if (progressEl) {
-        progressEl.style.display = "block";
-        progressEl.innerHTML = "⏳ スロット図書・自動変換PDFを準備中...";
-    }
-    if (btnRun) btnRun.disabled = true;
-
-    try {
-        const fd = new FormData();
-        let readyCount = 0;
-
-        const slotTasks = [
-            { field: "app_doc",       label: "申請書", manual: fileAppManual,  slot: slotFiles.app },
-            { field: "kanabakari",    label: "矩計図", manual: fileKanaManual, slot: slotFiles.kanabakari },
-            { field: "cross_section", label: "断面図", manual: fileSecManual,  slot: slotFiles.section },
-            { field: "area_calc",     label: "面積表", manual: fileAreaManual, slot: slotFiles.area },
-            { field: "elevation",     label: "立面図", manual: fileElevManual, slot: slotFiles.elevation }
-        ];
-
-        for (const item of slotTasks) {
-            if (item.manual) {
-                fd.append(item.field, item.manual);
-                readyCount++;
-            } else if (item.slot) {
-                if (progressEl) progressEl.innerHTML = `⏳ ${item.label} (${item.slot.file_name}) を自動取得中...`;
-                const file = await fetchDocBlob(
-                    projectId,
-                    item.slot.file_category,
-                    item.slot.file_name,
-                    item.slot.id,
-                    item.slot.preview_drive_file_id
-                );
-                if (file) {
-                    fd.append(item.field, file);
-                    readyCount++;
-                }
-            }
-        }
-
-        if (readyCount === 0) {
-            throw new Error("照合対象のファイルを取得できませんでした。ファイルを選択してください。");
-        }
-
-        if (progressEl) {
-            progressEl.innerHTML = `⏳ ローカル解析サービス（Port: 5005）へ送信中... (対象図書: ${readyCount}件)`;
-        }
-
-        // ローカル解析サービス (Port: 5005) へ一括送信
-        const res = await fetch(`${activeCadApiUrl}/api/compare`, {
-            method: "POST",
-            mode: "cors",
-            body: fd
+    box.querySelectorAll(".cad-row-status").forEach((sel) => {
+        applyStatusSelectStyle(sel);
+        sel.addEventListener("change", () => {
+            applyStatusSelectStyle(sel);
+            scheduleAutoSave();
         });
-
-        if (!res.ok) {
-            const errText = await res.text().catch(() => "");
-            throw new Error(`解析サービスエラー (HTTP ${res.status}): ${errText}`);
-        }
-
-        if (progressEl) {
-            progressEl.innerHTML = "⏳ 照合結果を集計・保存中...";
-        }
-
-        const resData = await res.json();
-        if (resData.status === "ok") {
-            renderCadComparison(resData);
-            // サーバー側DBに自動保存
-            saveCadComparisonToDb(resData);
-            if (progressEl) progressEl.innerHTML = "✅ 照合が完了しました！";
-            setTimeout(() => { if (progressEl) progressEl.style.display = "none"; }, 3000);
-            alert("図書の解析および整合性照合が完了しました！");
-        } else {
-            alert("解析エラー: " + (resData.error || "不明なエラー"));
-        }
-    } catch (err) {
-        console.error("図書照合エラー:", err);
-        alert(`照合処理中にエラーが発生しました。\n\n詳細: ${err.message}\n\n※ローカル解析サービス (Port: 5005) が稼働しているか確認してください。`);
-    } finally {
-        if (btnRun) btnRun.disabled = false;
-        if (progressEl) progressEl.style.display = "none";
-    }
+    });
 }
 
-// 過去の関数名との互換エイリアス
-const runSlotAutoComparison = runComparisonWorkflow;
-const runManualCadComparison = runComparisonWorkflow;
-
-// サーバーAPIから図書バイナリを取得してFileオブジェクトに変換（変換済プレビューPDF優先）
-async function fetchDocBlob(projectId, category, filename, fileId, previewDriveId) {
-    try {
-        const param = fileId ? `file_id=${encodeURIComponent(fileId)}` : `category=${encodeURIComponent(category)}`;
-        const url = `api_get_project_doc_file.php?project_id=${encodeURIComponent(projectId)}&${param}&prefer_preview=1`;
-        const res = await fetch(url, { credentials: 'include' });
-        if (!res.ok) {
-            console.warn(`図書ファイル取得失敗 (${category || fileId}): HTTP ${res.status}`);
-            return null;
-        }
-        const blob = await res.blob();
-        let finalName = filename;
-        let finalType = blob.type || 'application/octet-stream';
-        if (previewDriveId || finalType === 'application/pdf') {
-            finalName = filename.replace(/\.[^/.]+$/, "") + ".pdf";
-            finalType = "application/pdf";
-        }
-        return new File([blob], finalName, { type: finalType });
-    } catch (e) {
-        console.warn(`図書ファイルfetchエラー (${category || fileId}):`, e);
-        return null;
-    }
-}
-
-// 照合結果をテーブルに描画
+// 保存済みデータを照合票フォームおよび「抽出元ラベル」へ反映
 function renderCadComparison(data) {
+    if (!data || typeof data !== "object") data = {};
+
     const results = data.results || {};
     const app = results.app || {};
     const kana = results.kanabakari || {};
@@ -210,149 +97,154 @@ function renderCadComparison(data) {
     const area = results.area || {};
     const elev = results.elevation || {};
 
-    const formatNum = (val, unit) => (val !== null && val !== undefined) ? `${val} ${unit}` : '-';
-    const formatStr = (val) => val ? String(val).trim() : '-';
+    const formatNum = (val, unit) => (val !== null && val !== undefined && val !== "") ? `${val} ${unit}` : "";
+    const formatStr = (val) => (val !== null && val !== undefined && String(val).trim() !== "") ? String(val).trim() : "";
 
-    const setElem = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = val;
+    // 抽出元の値を上書きせず参照ラベルに表示するマップ
+    const extractedMap = {
+        h_max:   { app: formatNum(app.max_height, "m"), elev: formatNum(elev.max_height, "m"), kana: formatNum(kana.max_height, "m"), sec: formatNum(sec.max_height, "m") },
+        h_eaves: { app: formatNum(app.eaves_height, "m"), elev: formatNum(elev.eaves_height, "m"), kana: formatNum(kana.eaves_height, "m"), sec: formatNum(sec.eaves_height, "m") },
+        h_1fl:   { app: formatNum(app.floor_1_height, "m"), elev: formatNum(elev.floor_1_height, "m"), kana: formatNum(kana.floor_1_height, "m"), sec: formatNum(sec.floor_1_height, "m") },
+        h_2fl:   { app: formatNum(app.floor_2_height, "m"), elev: formatNum(elev.floor_2_height, "m"), kana: formatNum(kana.floor_2_height, "m"), sec: formatNum(sec.floor_2_height, "m") },
+        h_story: { app: formatNum(app.story_height, "m"), elev: formatNum(elev.story_height, "m"), kana: formatNum(kana.story_height, "m"), sec: formatNum(sec.story_height, "m") },
+        a_build: { app: formatNum(app.building_area, "㎡"), area: formatNum(area.building_area, "㎡") },
+        a_f1:    { app: formatNum(app.floor_1_area, "㎡"), area: formatNum(area.floor_1_area, "㎡") },
+        a_f2:    { app: formatNum(app.floor_2_area, "㎡"), area: formatNum(area.floor_2_area, "㎡") },
+        a_total: { app: formatNum(app.total_area, "㎡"), area: formatNum(area.total_area, "㎡") },
+        info_proj:   { app: formatStr(app.project_name), cad: formatStr(elev.project_name || kana.project_name || sec.project_name) },
+        info_client: { app: formatStr(app.client_name), cad: formatStr(elev.client_name || kana.client_name || sec.client_name) },
+        info_arch:   { app: formatStr(app.architect_name), cad: formatStr(elev.architect_name || kana.architect_name || sec.architect_name) },
+        info_loc:    { app: formatStr(app.location), cad: formatStr(elev.location || kana.location || sec.location) }
     };
 
-    // 1. 高さ情報（申請書・立面図・矩計図・断面図 4者照合）
-    // 最高の高さ
-    setElem("res_h_app_max", formatNum(app.max_height, "m"));
-    setElem("res_h_elev_max", formatNum(elev.max_height, "m"));
-    setElem("res_h_kana_max", formatNum(kana.max_height, "m"));
-    setElem("res_h_sec_max", formatNum(sec.max_height, "m"));
-    setJudge("res_judge_h_max", [app.max_height, elev.max_height, kana.max_height, sec.max_height]);
+    Object.entries(extractedMap).forEach(([rowKey, cols]) => {
+        Object.entries(cols).forEach(([colKey, origText]) => {
+            const origEl = document.getElementById(`orig_${rowKey}_${colKey}`);
+            if (origEl) {
+                if (origText) {
+                    origEl.textContent = `抽出: ${origText}`;
+                    origEl.style.display = "block";
+                } else {
+                    origEl.textContent = "";
+                    origEl.style.display = "none";
+                }
+            }
+        });
+    });
 
-    // 最高の軒の高さ
-    setElem("res_h_app_eaves", formatNum(app.eaves_height, "m"));
-    setElem("res_h_elev_eaves", formatNum(elev.eaves_height, "m"));
-    setElem("res_h_kana_eaves", formatNum(kana.eaves_height, "m"));
-    setElem("res_h_sec_eaves", formatNum(sec.eaves_height, "m"));
-    setJudge("res_judge_h_eaves", [app.eaves_height, elev.eaves_height, kana.eaves_height, sec.eaves_height]);
+    const manualInputs = data.manual_inputs || {};
+    document.querySelectorAll(".cad-manual-input").forEach((inp) => {
+        const rk = inp.dataset.row;
+        const ck = inp.dataset.col;
+        const val = (manualInputs[rk] && manualInputs[rk][ck] !== undefined) ? manualInputs[rk][ck] : "";
+        inp.value = val;
+    });
 
-    // 1階床高 (1FL)
-    setElem("res_h_app_1fl", formatNum(app.floor_1_height, "m"));
-    setElem("res_h_elev_1fl", formatNum(elev.floor_1_height, "m"));
-    setElem("res_h_kana_1fl", formatNum(kana.floor_1_height, "m"));
-    setElem("res_h_sec_1fl", formatNum(sec.floor_1_height, "m"));
-    setJudge("res_judge_h_1fl", [app.floor_1_height, elev.floor_1_height, kana.floor_1_height, sec.floor_1_height]);
+    const rowReviews = data.row_reviews || {};
+    document.querySelectorAll(".cad-confirmed-note").forEach((inp) => {
+        const rk = inp.dataset.row;
+        inp.value = (rowReviews[rk] && rowReviews[rk].confirmed_note !== undefined) ? rowReviews[rk].confirmed_note : "";
+    });
 
-    // 2階床高 (2FL)
-    setElem("res_h_app_2fl", formatNum(app.floor_2_height, "m"));
-    setElem("res_h_elev_2fl", formatNum(elev.floor_2_height, "m"));
-    setElem("res_h_kana_2fl", formatNum(kana.floor_2_height, "m"));
-    setElem("res_h_sec_2fl", formatNum(sec.floor_2_height, "m"));
-    setJudge("res_judge_h_2fl", [app.floor_2_height, elev.floor_2_height, kana.floor_2_height, sec.floor_2_height]);
+    document.querySelectorAll(".cad-row-status").forEach((sel) => {
+        const rk = sel.dataset.row;
+        const st = (rowReviews[rk] && rowReviews[rk].status) ? rowReviews[rk].status : "未確認";
+        sel.value = STATUS_STYLE_MAP[st] ? st : "未確認";
+        applyStatusSelectStyle(sel);
+    });
 
-    // 階高 (1階/2階)
-    setElem("res_h_app_story", formatNum(app.story_height, "m"));
-    setElem("res_h_elev_story", formatNum(elev.story_height, "m"));
-    setElem("res_h_kana_story", formatNum(kana.story_height, "m"));
-    setElem("res_h_sec_story", formatNum(sec.story_height, "m"));
-    setJudge("res_judge_h_story", [app.story_height, elev.story_height, kana.story_height, sec.story_height]);
-
-    // 2. 面積情報
-    setElem("res_a_app_build", formatNum(app.building_area, "㎡"));
-    setElem("res_a_area_build", formatNum(area.building_area, "㎡"));
-    setJudge("res_judge_a_build", [app.building_area, area.building_area]);
-
-    setElem("res_a_app_f1", formatNum(app.floor_1_area, "㎡"));
-    setElem("res_a_area_f1", formatNum(area.floor_1_area, "㎡"));
-    setJudge("res_judge_a_f1", [app.floor_1_area, area.floor_1_area]);
-
-    setElem("res_a_app_f2", formatNum(app.floor_2_area, "㎡"));
-    setElem("res_a_area_f2", formatNum(area.floor_2_area, "㎡"));
-    setJudge("res_judge_a_f2", [app.floor_2_area, area.floor_2_area]);
-
-    setElem("res_a_app_total", formatNum(app.total_area, "㎡"));
-    setElem("res_a_area_total", formatNum(area.total_area, "㎡"));
-    setJudge("res_judge_a_total", [app.total_area, area.total_area]);
-
-    // 3. 物件・図枠情報
-    setElem("res_info_app_proj", formatStr(app.project_name));
-    setElem("res_info_cad_proj", formatStr(elev.project_name || kana.project_name || sec.project_name));
-    setTextJudge("res_judge_info_proj", app.project_name, elev.project_name || kana.project_name || sec.project_name);
-
-    setElem("res_info_app_client", formatStr(app.client_name));
-    setElem("res_info_cad_client", formatStr(elev.client_name || kana.client_name || sec.client_name));
-    setTextJudge("res_judge_info_client", app.client_name, elev.client_name || kana.client_name || sec.client_name);
-
-    setElem("res_info_app_arch", formatStr(app.architect_name));
-    setElem("res_info_cad_arch", formatStr(elev.architect_name || kana.architect_name || sec.architect_name));
-    setTextJudge("res_judge_info_arch", app.architect_name, elev.architect_name || kana.architect_name || sec.architect_name);
-
-    setElem("res_info_app_loc", formatStr(app.location));
-    setElem("res_info_cad_loc", formatStr(elev.location || kana.location || sec.location));
-    setTextJudge("res_judge_info_loc", app.location, elev.location || kana.location || sec.location);
-}
-
-// 数値の判定 (許容誤差 0.01m)
-function setJudge(elemId, values) {
-    const el = document.getElementById(elemId);
-    if (!el) return;
-
-    const validVals = values.filter(v => v !== null && v !== undefined && !isNaN(v));
-    if (validVals.length <= 1) {
-        el.textContent = "-";
-        el.style.color = "#64748b";
-        return;
-    }
-
-    const first = validVals[0];
-    const isAllMatch = validVals.every(v => Math.abs(v - first) <= 0.01);
-
-    if (isAllMatch) {
-        el.innerHTML = "<span style='color:#16a34a; font-weight:bold;'>✅ 一致 (OK)</span>";
-    } else {
-        const uniqueVals = Array.from(new Set(validVals.map(v => Number(v).toFixed(3)))).join(" ≠ ");
-        el.innerHTML = `<span style='color:#dc2626; font-weight:bold; background:#fee2e2; padding:2px 6px; border-radius:3px;'>⚠️ 不整合<br><small style='font-size:9px;'>(${uniqueVals})</small></span>`;
+    const dateEl = document.getElementById("cad_report_date");
+    if (dateEl) {
+        dateEl.textContent = data.updated_at ? `更新日時: ${data.updated_at}` : "更新日時: 未保存";
     }
 }
 
-// テキストの判定
-function setTextJudge(elemId, txt1, txt2) {
-    const el = document.getElementById(elemId);
-    if (!el) return;
+function collectComparisonPayload() {
+    // 元の抽出結果 (results) はそのまま保持して上書きしない
+    const payload = Object.assign({}, cadComparisonState);
+    const manualInputs = {};
+    const rowReviews = {};
 
-    if (!txt1 || !txt2) {
-        el.textContent = "-";
-        el.style.color = "#64748b";
-        return;
-    }
+    document.querySelectorAll(".cad-manual-input").forEach((inp) => {
+        const rk = inp.dataset.row;
+        const ck = inp.dataset.col;
+        if (!manualInputs[rk]) manualInputs[rk] = {};
+        manualInputs[rk][ck] = inp.value;
+    });
 
-    const clean1 = String(txt1).replace(/\s+/g, "");
-    const clean2 = String(txt2).replace(/\s+/g, "");
+    document.querySelectorAll(".cad-confirmed-note").forEach((inp) => {
+        const rk = inp.dataset.row;
+        if (!rowReviews[rk]) rowReviews[rk] = {};
+        rowReviews[rk].confirmed_note = inp.value;
+    });
 
-    if (clean1.includes(clean2) || clean2.includes(clean1)) {
-        el.innerHTML = "<span style='color:#16a34a; font-weight:bold;'>✅ 一致</span>";
-    } else {
-        el.innerHTML = "<span style='color:#dc2626; font-weight:bold; background:#fee2e2; padding:2px 6px; border-radius:3px;'>⚠️ 相違</span>";
-    }
+    document.querySelectorAll(".cad-row-status").forEach((sel) => {
+        const rk = sel.dataset.row;
+        if (!rowReviews[rk]) rowReviews[rk] = {};
+        rowReviews[rk].status = sel.value;
+    });
+
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const ts = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    payload.manual_inputs = manualInputs;
+    payload.row_reviews = rowReviews;
+    payload.updated_at = ts;
+    payload.mode = "manual";
+
+    return payload;
 }
 
-// 照合結果をサーバー側DBへ保存
-async function saveCadComparisonToDb(data) {
+async function saveManualComparisonNow(showAlert = false) {
+    if (cadAutoSaveTimer) {
+        clearTimeout(cadAutoSaveTimer);
+        cadAutoSaveTimer = null;
+    }
     const projectId = window.CAD_COMPARISON_PROJECT_ID;
-    if (!projectId) return;
+    if (!projectId) return false;
+
+    const payload = collectComparisonPayload();
+    cadComparisonState = payload;
+
+    setSaveBadge("saving", "⏳ 保存中...");
+    const btn = document.getElementById("btn_save_cad_comparison");
+    if (btn && showAlert) btn.disabled = true;
 
     try {
-        await fetch("api_save_cad_comparison.php", {
+        const res = await fetch("api_save_cad_comparison.php", {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 project_id: projectId,
-                comparison_data: data
+                comparison_data: payload
             })
         });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        const dateEl = document.getElementById("cad_report_date");
+        if (dateEl) dateEl.textContent = `更新日時: ${payload.updated_at}`;
+        setSaveBadge("saved", `✅ 保存済み (${payload.updated_at})`);
+        if (showAlert) {
+            alert("照合票を保存しました。");
+        }
+        return true;
     } catch (e) {
-        console.warn("照合結果のDB自動保存エラー:", e);
+        console.error("照合票保存エラー:", e);
+        setSaveBadge("error", "⚠️ 保存失敗");
+        if (showAlert) {
+            alert("照合票の保存に失敗しました: " + e.message);
+        }
+        return false;
+    } finally {
+        if (btn && showAlert) btn.disabled = false;
     }
 }
 
-// A4 帳票 PDF 出力（白紙化完全対策: クローンDOM＋スタイル完全展開で描画）
+// A4 帳票 PDF 出力（入力値をテキスト化して白紙化・欠落を防止）
 async function exportCadComparisonPdf() {
     const reportEl = document.getElementById("cad_comparison_report");
     if (!reportEl) return;
@@ -375,8 +267,29 @@ async function exportCadComparisonPdf() {
             });
         }
 
-        // 白紙化対策: 要素をクローンし、オフスクリーン（最前面・画面内・絶対配置）で固定幅スタイルを展開
         const clone = reportEl.cloneNode(true);
+        // 元の input / select の現在値をテキスト要素へ変換
+        const origInputs = reportEl.querySelectorAll("input, select");
+        const cloneInputs = clone.querySelectorAll("input, select");
+        origInputs.forEach((origEl, idx) => {
+            const cEl = cloneInputs[idx];
+            if (!cEl || !cEl.parentNode) return;
+            const span = document.createElement("div");
+            span.textContent = origEl.value || "-";
+            span.style.fontSize = "10px";
+            span.style.padding = "2px 3px";
+            span.style.wordBreak = "break-all";
+            if (origEl.classList.contains("cad-row-status")) {
+                const st = STATUS_STYLE_MAP[origEl.value] || STATUS_STYLE_MAP["未確認"];
+                span.style.fontWeight = "bold";
+                span.style.color = st.color;
+                span.style.background = st.bg;
+                span.style.borderRadius = "3px";
+                span.style.textAlign = "center";
+            }
+            cEl.parentNode.replaceChild(span, cEl);
+        });
+
         clone.id = "cad_comparison_report_pdf_clone";
         clone.style.position = "fixed";
         clone.style.top = "0";
@@ -393,41 +306,23 @@ async function exportCadComparisonPdf() {
         clone.style.fontFamily = "'Hiragino Kaku Gothic ProN', 'Meiryo', sans-serif";
 
         document.body.appendChild(clone);
-
-        // クローン要素内のレンダリング待機 (100ms)
         await new Promise(r => setTimeout(r, 100));
 
         const opt = {
-            margin: [6, 6, 6, 6],
-            filename: `建築図書_整合性照合票_案件${window.CAD_COMPARISON_PROJECT_ID || ''}.pdf`,
-            image: { type: 'jpeg', quality: 0.98 },
-            html2canvas: {
-                scale: 2,
-                useCORS: true,
-                logging: false,
-                scrollX: 0,
-                scrollY: 0,
-                windowWidth: 794,
-                backgroundColor: '#ffffff'
-            },
-            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+            margin: 10,
+            filename: `建築図書整合性照合票_案件ID${window.CAD_COMPARISON_PROJECT_ID || ''}.pdf`,
+            image: { type: "jpeg", quality: 0.98 },
+            html2canvas: { scale: 2, useCORS: true, logging: false },
+            jsPDF: { unit: "mm", format: "a4", orientation: "portrait" }
         };
 
-        const worker = html2pdf().set(opt).from(clone);
-        await worker.save();
-
-        // 描画とファイルダウンロードの完了を確実に待機してからクローンを削除（競合による白紙化を完全防止）
-        setTimeout(() => {
-            if (clone.parentNode) {
-                clone.parentNode.removeChild(clone);
-            }
-        }, 1500);
-    } catch (err) {
-        console.error("PDF出力エラー:", err);
-        // フォールバック: ブラウザの標準印刷ダイアログ
-        if (confirm("PDF自動生成でエラーが発生しました。ブラウザの印刷ダイアログからPDF保存しますか？")) {
-            window.print();
-        }
+        await html2pdf().set(opt).from(clone).save();
+        document.body.removeChild(clone);
+    } catch (e) {
+        console.error("PDF出力エラー:", e);
+        alert("PDF出力中にエラーが発生しました: " + e.message);
+        const stray = document.getElementById("cad_comparison_report_pdf_clone");
+        if (stray) stray.remove();
     } finally {
         if (btnExport) {
             btnExport.disabled = false;
@@ -435,4 +330,3 @@ async function exportCadComparisonPdf() {
         }
     }
 }
-

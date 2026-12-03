@@ -15,7 +15,7 @@ if (!isset($_SESSION['user_id'])) {
 }
 
 // 管理者または該当案件のアクセス権確認
-$user_role = $_SESSION['user_role'] ?? '';
+$user_role = $_SESSION['role'] ?? ($_SESSION['user_role'] ?? '');
 $user_id = $_SESSION['user_id'] ?? 0;
 
 $input = json_decode(file_get_contents('php://input'), true);
@@ -36,7 +36,7 @@ if ($comparison_data === null) {
 
 try {
     // 権限チェック
-    $stmt = $pdo->prepare("SELECT id, user_id FROM projects WHERE id = ?");
+    $stmt = $pdo->prepare("SELECT id, client_id FROM projects WHERE id = ?");
     $stmt->execute([$project_id]);
     $project = $stmt->fetch();
     if (!$project) {
@@ -45,7 +45,7 @@ try {
         exit;
     }
 
-    if ($user_role !== 'admin' && $project['user_id'] != $user_id) {
+    if (!in_array($user_role, ['admin', 'accountant'], true) && $project['client_id'] != $user_id) {
         http_response_code(403);
         echo json_encode(['success' => false, 'error' => '権限がありません。']);
         exit;

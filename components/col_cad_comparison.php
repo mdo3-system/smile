@@ -1,11 +1,11 @@
 <?php
 // components/col_cad_comparison.php
-// 建築図書（CAD/JWW/PDF）整合性確認・自動照合コンポーネント
+// 建築図書（CAD/JWW/PDF）整合性確認照合票コンポーネント（手入力・確定値・ステータス管理対応）
 // 管理者ダッシュボード 第2カラム（一次回答後アップロード図書の下）に配置
 
 $saved_cad_comparison = $project_info['cad_comparison_json'] ?? null;
 
-// スロットから最新図書ファイルのメタデータを検出
+// スロットから最新図書ファイルのメタデータを検出（プレビュー確認用）
 $slot_files = [
     'app' => null,          // 確認申請書
     'kanabakari' => null,   // 矩計図
@@ -14,7 +14,6 @@ $slot_files = [
     'elevation' => null     // 立面図
 ];
 
-// 有効なファイル（他ファイルに記載でない、実ファイルIDが存在するもの）を探索するヘルパー
 if (!function_exists('getFirstValidFile')) {
     function getFirstValidFile($files_by_cat, $cats) {
         foreach ($cats as $cat) {
@@ -30,7 +29,6 @@ if (!function_exists('getFirstValidFile')) {
     }
 }
 
-// カスタムスロット（名称にキーワードを含むもの）からもフォールバック検出するヘルパー
 if (!function_exists('getCustomSlotFileByKeyword')) {
     function getCustomSlotFileByKeyword($files_by_cat, $keywords) {
         if (empty($files_by_cat) || !is_array($files_by_cat)) return null;
@@ -51,126 +49,152 @@ if (!function_exists('getCustomSlotFileByKeyword')) {
     }
 }
 
-// 1. 確認申請書
 $slot_files['app'] = getFirstValidFile($files_by_cat, ['app_doc'])
     ?: getCustomSlotFileByKeyword($files_by_cat, ['確認申請', '申請書']);
-
-// 2. 矩計図
 $slot_files['kanabakari'] = getFirstValidFile($files_by_cat, ['cad_section', 'pdf_section'])
     ?: getCustomSlotFileByKeyword($files_by_cat, ['矩計', 'かなばかり'])
     ?: getFirstValidFile($files_by_cat, ['cad_design_all', 'all_in_one_zip']);
-
-// 3. 断面図
 $slot_files['section'] = getFirstValidFile($files_by_cat, ['cad_cross_section', 'pdf_cross_section'])
     ?: getCustomSlotFileByKeyword($files_by_cat, ['断面'])
     ?: getFirstValidFile($files_by_cat, ['cad_design_all', 'all_in_one_zip']);
-
-// 4. 面積表 / 求積図
 $slot_files['area'] = getFirstValidFile($files_by_cat, ['pdf_area_calc', 'cad_plan_1f', 'pdf_plan'])
     ?: getCustomSlotFileByKeyword($files_by_cat, ['面積', '求積'])
     ?: getFirstValidFile($files_by_cat, ['cad_design_all', 'all_in_one_zip']);
-
-// 5. 立面図
 $slot_files['elevation'] = getFirstValidFile($files_by_cat, ['cad_elevation', 'pdf_elevation'])
     ?: getCustomSlotFileByKeyword($files_by_cat, ['立面'])
     ?: getFirstValidFile($files_by_cat, ['cad_design_all', 'all_in_one_zip']);
+
+$status_options = ['未確認', '質問中', '解決済', '修正図面待ち'];
+
+$height_rows = [
+    'h_max'   => '最高の高さ',
+    'h_eaves' => '最高の軒の高さ',
+    'h_1fl'   => '1階床高 (1FL)',
+    'h_2fl'   => '2階床高 (2FL)',
+    'h_story' => '階高 (1階/2階)',
+];
+
+$area_rows = [
+    'a_build' => '建築面積',
+    'a_f1'    => '1階床面積',
+    'a_f2'    => '2階床面積',
+    'a_total' => '延べ面積',
+];
+
+$info_rows = [
+    'info_proj'   => '工事名称',
+    'info_client' => '建築主',
+    'info_arch'   => '設計者',
+    'info_loc'    => '所在地 / 地名地番',
+];
+
+if (!function_exists('renderCadSourceCell')) {
+    function renderCadSourceCell($row_key, $col_key, $placeholder = '') {
+        $rk = htmlspecialchars($row_key, ENT_QUOTES);
+        $ck = htmlspecialchars($col_key, ENT_QUOTES);
+        $ph = htmlspecialchars($placeholder, ENT_QUOTES);
+        return '<td style="padding:4px; border:1px solid #cbd5e1; vertical-align:top;">'
+            . '<div class="cad-orig-val" id="orig_' . $rk . '_' . $ck . '" style="display:none; font-size:9px; color:#475569; background:#f1f5f9; padding:1px 4px; border-radius:2px; margin-bottom:3px; word-break:break-all;"></div>'
+            . '<input type="text" class="cad-manual-input" data-row="' . $rk . '" data-col="' . $ck . '" placeholder="' . $ph . '" '
+            . 'style="width:100%; box-sizing:border-box; font-size:11px; padding:3px 4px; border:1px solid #cbd5e1; border-radius:3px; background:#fff;">'
+            . '</td>';
+    }
+}
+
+if (!function_exists('renderCadReviewCells')) {
+    function renderCadReviewCells($row_key, $status_options) {
+        $rk = htmlspecialchars($row_key, ENT_QUOTES);
+        $opts = '';
+        foreach ($status_options as $opt) {
+            $o = htmlspecialchars($opt, ENT_QUOTES);
+            $opts .= '<option value="' . $o . '">' . $o . '</option>';
+        }
+        return '<td style="padding:4px; border:1px solid #cbd5e1; vertical-align:top;">'
+            . '<input type="text" class="cad-confirmed-note" data-row="' . $rk . '" placeholder="確定値・対応メモ" '
+            . 'style="width:100%; box-sizing:border-box; font-size:11px; padding:3px 5px; border:1px solid #93c5fd; border-radius:3px; background:#eff6ff;">'
+            . '</td>'
+            . '<td style="padding:4px; border:1px solid #cbd5e1; vertical-align:top; text-align:center;">'
+            . '<select class="cad-row-status" data-row="' . $rk . '" '
+            . 'style="width:100%; box-sizing:border-box; font-size:11px; font-weight:bold; padding:3px 2px; border:1px solid #cbd5e1; border-radius:3px; background:#f8fafc; color:#334155;">'
+            . $opts
+            . '</select>'
+            . '</td>';
+    }
+}
 ?>
 
 <div class="box" id="cad_comparison_box" style="margin-top:15px; background:#f0fdf4; border:2px solid #22c55e; border-radius:6px; padding:12px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #86efac; padding-bottom:8px; margin-bottom:10px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #86efac; padding-bottom:8px; margin-bottom:10px; flex-wrap:wrap; gap:6px;">
         <div style="display:flex; align-items:center; gap:6px;">
             <span style="font-size:16px;">📐</span>
-            <h3 style="margin:0; font-size:14px; font-weight:bold; color:#14532d;">建築図書 整合性確認・自動照合 (CAD/PDF)</h3>
+            <h3 style="margin:0; font-size:14px; font-weight:bold; color:#14532d;">建築図書 整合性確認照合票（手入力・管理用）</h3>
         </div>
-        <div id="cad_service_status" style="font-size:11px; padding:3px 8px; border-radius:12px; background:#e2e8f0; color:#475569; font-weight:bold;">
-            🔄 サービス確認中...
+        <div id="cad_save_status_badge" style="font-size:11px; padding:3px 8px; border-radius:12px; background:#dcfce7; color:#15803d; font-weight:bold;">
+            💾 入力内容は保存されます
         </div>
     </div>
 
     <div style="font-size:11px; color:#4b5563; margin-bottom:10px; line-height:1.5;">
-        スロットに提出された図書（確認申請書・立面図・矩計図・断面図・面積表）から高さ・面積・図枠情報を抽出し、図書間の不整合を自動判定します。
+        提出図書を確認しながら各数値を手入力し、確定値・対応メモとステータスを管理します。（過去に自動抽出された元の値は「抽出」ラベルとして上書きせず保持されます）
     </div>
 
-    <!-- サービス未接続時のアラート (初期非表示) -->
-    <div id="cad_service_alert" style="display:none; background:#fffbeb; border:1px solid #fde68a; border-radius:4px; padding:8px; margin-bottom:10px; font-size:11px; color:#92400e;">
-        ⚠️ <strong>ローカル解析サービスが停止しています</strong><br>
-        JWW/DXF/PDFの自動解析を行うには、お手元のPCで <code>start_cad_parser.bat</code> を起動してください。<br>
-        <button type="button" onclick="checkCadServiceStatus()" style="margin-top:4px; background:#f59e0b; color:white; border:none; border-radius:3px; padding:2px 8px; font-size:10px; cursor:pointer;">再接続を確認</button>
-    </div>
-
-    <!-- 図書アップロード＆照合実行エリア（スロット最新図書＋自動変換プレビューPDFの自動セット対応） -->
-    <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:12px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #e2e8f0; padding-bottom:6px; flex-wrap:wrap; gap:4px;">
-            <span style="font-weight:bold; font-size:12px; color:#1e293b;">📋 照合対象の図書スロット（最新図面・自動変換プレビューPDFを自動配置済）</span>
-            <span style="font-size:10px; color:#059669; font-weight:bold;">✨ スロット提出済の図面（JWW/DXF自動変換PDF含む）が自動セットされています。そのまま「整合性を照合」を押せます。</span>
+    <!-- 図書プレビュー確認エリア -->
+    <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:10px; margin-bottom:12px;">
+        <div style="font-weight:bold; font-size:11px; color:#1e293b; margin-bottom:8px;">
+            📋 参照図書スロット（プレビュー確認用）
         </div>
 
         <?php
         $comp_slot_ui = [
-            'app'        => ['num' => '①', 'title' => '確認申請書', 'input_id' => 'cad_file_app',  'accept' => '.pdf'],
-            'kanabakari' => ['num' => '②', 'title' => '矩計図 (かなばかり)', 'input_id' => 'cad_file_kana', 'accept' => '.pdf,.png,.jpg,.jpeg,.jww,.dxf'],
-            'section'    => ['num' => '③', 'title' => '断面図', 'input_id' => 'cad_file_sec',  'accept' => '.pdf,.png,.jpg,.jpeg,.jww,.dxf'],
-            'area'       => ['num' => '④', 'title' => '面積表 / 求積図', 'input_id' => 'cad_file_area', 'accept' => '.pdf,.png,.jpg,.jpeg,.jww,.dxf'],
-            'elevation'  => ['num' => '⑤', 'title' => '立面図', 'input_id' => 'cad_file_elev', 'accept' => '.pdf,.png,.jpg,.jpeg,.jww,.dxf'],
+            'app'        => ['num' => '①', 'title' => '確認申請書'],
+            'kanabakari' => ['num' => '②', 'title' => '矩計図 (かなばかり)'],
+            'section'    => ['num' => '③', 'title' => '断面図'],
+            'area'       => ['num' => '④', 'title' => '面積表 / 求積図'],
+            'elevation'  => ['num' => '⑤', 'title' => '立面図'],
         ];
         ?>
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:10px; font-size:11px; margin-bottom:12px;">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:8px; font-size:11px; margin-bottom:10px;">
             <?php foreach ($comp_slot_ui as $s_key => $s_meta):
                 $sf = $slot_files[$s_key] ?? null;
                 $sf_prev_id = $sf['preview_drive_file_id'] ?? '';
                 $sf_png_id  = $sf['preview_png_drive_file_id'] ?? '';
                 $sf_ext     = $sf ? strtolower(pathinfo($sf['file_name'], PATHINFO_EXTENSION)) : '';
             ?>
-                <div style="background:#f8fafc; border:1px solid <?= $sf ? '#86efac' : '#e2e8f0' ?>; border-radius:4px; padding:8px; display:flex; flex-direction:column; justify-content:space-between;">
-                    <div>
-                        <label style="font-weight:bold; color:#334155; display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                            <span><?= $s_meta['num'] ?> <?= htmlspecialchars($s_meta['title']) ?></span>
-                            <?php if ($sf): ?>
-                                <span style="background:#dcfce7; color:#15803d; font-size:9px; padding:1px 5px; border-radius:3px;">自動配置済</span>
-                            <?php endif; ?>
-                        </label>
-                        <?php if ($sf): ?>
-                            <div style="font-size:10px; color:#059669; margin-bottom:4px; font-weight:bold; word-break:break-all;">
-                                ✅ <?= htmlspecialchars($sf['file_name']) ?> <span style="background:#dcfce7; padding:1px 3px; border-radius:2px;">V<?= $sf['version'] ?></span>
-                            </div>
-                            <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-bottom:4px;">
-                                <?php if (!empty($sf_prev_id)): ?>
-                                    <button type="button"
-                                        onclick="if(typeof openCadPreviewModal==='function') openCadPreviewModal('<?= htmlspecialchars($sf_prev_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($sf_png_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($sf['file_name'], ENT_QUOTES) ?>');"
-                                        style="background:#0d9488; color:white; border:none; border-radius:3px; font-size:9px; font-weight:bold; padding:2px 6px; cursor:pointer;">
-                                        👁️ 変換済PDFプレビュー
-                                    </button>
-                                <?php elseif ($sf_ext === 'pdf'):
-                                    $direct_pdf_id = $sf['drive_file_id'];
-                                ?>
-                                    <button type="button"
-                                        onclick="if(typeof openCadPreviewModal==='function') openCadPreviewModal('<?= htmlspecialchars($direct_pdf_id, ENT_QUOTES) ?>', '', '<?= htmlspecialchars($sf['file_name'], ENT_QUOTES) ?>');"
-                                        style="background:#3b82f6; color:white; border:none; border-radius:3px; font-size:9px; font-weight:bold; padding:2px 6px; cursor:pointer;">
-                                        👁️ PDFプレビュー
-                                    </button>
-                                <?php endif; ?>
-                                <span style="font-size:9px; color:#64748b;">※未選択時は上記を自動照合</span>
-                            </div>
-                        <?php else: ?>
-                            <div style="font-size:10px; color:#94a3b8; margin-bottom:4px;">スロット未提出（手動選択可）</div>
-                        <?php endif; ?>
+                <div style="background:#f8fafc; border:1px solid <?= $sf ? '#86efac' : '#e2e8f0' ?>; border-radius:4px; padding:6px 8px;">
+                    <div style="font-weight:bold; color:#334155; margin-bottom:3px;">
+                        <?= $s_meta['num'] ?> <?= htmlspecialchars($s_meta['title']) ?>
                     </div>
-                    <input type="file" id="<?= $s_meta['input_id'] ?>" accept="<?= $s_meta['accept'] ?>" style="font-size:10px; width:100%;">
+                    <?php if ($sf): ?>
+                        <div style="font-size:10px; color:#059669; margin-bottom:4px; word-break:break-all;">
+                            ✅ <?= htmlspecialchars($sf['file_name']) ?> (V<?= $sf['version'] ?>)
+                        </div>
+                        <?php if (!empty($sf_prev_id)): ?>
+                            <button type="button"
+                                onclick="if(typeof openCadPreviewModal==='function') openCadPreviewModal('<?= htmlspecialchars($sf_prev_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($sf_png_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($sf['file_name'], ENT_QUOTES) ?>');"
+                                style="background:#0d9488; color:white; border:none; border-radius:3px; font-size:9px; font-weight:bold; padding:2px 6px; cursor:pointer;">
+                                👁️ 変換済PDFプレビュー
+                            </button>
+                        <?php elseif ($sf_ext === 'pdf'): ?>
+                            <button type="button"
+                                onclick="if(typeof openCadPreviewModal==='function') openCadPreviewModal('<?= htmlspecialchars($sf['drive_file_id'], ENT_QUOTES) ?>', '', '<?= htmlspecialchars($sf['file_name'], ENT_QUOTES) ?>');"
+                                style="background:#3b82f6; color:white; border:none; border-radius:3px; font-size:9px; font-weight:bold; padding:2px 6px; cursor:pointer;">
+                                👁️ PDFプレビュー
+                            </button>
+                        <?php endif; ?>
+                    <?php else: ?>
+                        <div style="font-size:10px; color:#94a3b8;">未提出</div>
+                    <?php endif; ?>
                 </div>
             <?php endforeach; ?>
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; border-top:1px solid #f1f5f9; padding-top:8px; flex-wrap:wrap;">
-            <button type="button" id="btn_run_slot_compare" onclick="runComparisonWorkflow()" style="background:#16a34a; color:white; border:none; border-radius:4px; padding:8px 18px; font-size:12px; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:6px; box-shadow:0 1px 3px rgba(0,0,0,0.12);">
-                <span>🔍 最新図書で整合性を照合 (ワンクリック自動照合)</span>
+            <button type="button" id="btn_save_cad_comparison" onclick="saveManualComparisonNow(true)" style="background:#16a34a; color:white; border:none; border-radius:4px; padding:7px 16px; font-size:12px; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:6px; box-shadow:0 1px 3px rgba(0,0,0,0.12);">
+                <span>💾 照合票を保存</span>
             </button>
-            <button type="button" id="btn_export_cad_pdf" onclick="exportCadComparisonPdf()" style="background:#2563eb; color:white; border:none; border-radius:4px; padding:8px 14px; font-size:11px; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:4px;">
+            <button type="button" id="btn_export_cad_pdf" onclick="exportCadComparisonPdf()" style="background:#2563eb; color:white; border:none; border-radius:4px; padding:7px 14px; font-size:11px; font-weight:bold; cursor:pointer; display:flex; align-items:center; gap:4px;">
                 <span>📄 A4照合票を出力 (PDF)</span>
             </button>
-        </div>
-
-        <div id="cad_compare_progress" style="display:none; font-size:11px; color:#2563eb; font-weight:bold; margin-top:8px;">
-            ⏳ 図書をローカル解析サービス（Port: 5005）へ送信し、高精度照合を実行しています...
         </div>
     </div>
 
@@ -183,10 +207,10 @@ $slot_files['elevation'] = getFirstValidFile($files_by_cat, ['cad_elevation', 'p
             </div>
             <div style="text-align:right;">
                 <div style="font-size:10px; color:#15803d; font-weight:bold; background:#dcfce7; padding:2px 6px; border-radius:3px; display:inline-block; margin-bottom:2px;">
-                    バージョン: <?= defined('SYSTEM_VERSION') ? SYSTEM_VERSION : 'v1.6.59' ?>
+                    バージョン: <?= defined('SYSTEM_VERSION') ? SYSTEM_VERSION : 'v1.6.84' ?>
                 </div>
                 <div id="cad_report_date" style="font-size:10px; color:#64748b;">
-                    照合日: <?= date('Y/m/d H:i') ?>
+                    更新日時: -
                 </div>
             </div>
         </div>
@@ -196,58 +220,29 @@ $slot_files['elevation'] = getFirstValidFile($files_by_cat, ['cad_elevation', 'p
             <div style="font-weight:bold; font-size:11px; background:#e2e8f0; color:#1e293b; padding:3px 6px; border-radius:2px; margin-bottom:4px;">
                 1. 高さ情報 照合表（申請書・立面図・矩計図・断面図 整合確認）
             </div>
-            <table style="width:100%; border-collapse:collapse; text-align:center; font-size:11px; border:1px solid #cbd5e1;">
+            <table style="width:100%; border-collapse:collapse; font-size:11px; border:1px solid #cbd5e1;">
                 <thead>
                     <tr style="background:#f8fafc; color:#475569; border-bottom:1px solid #cbd5e1;">
-                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1; width:20%;">照合項目</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">確認申請書</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">立面図</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">矩計図</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">断面図</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">判定</th>
+                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1; width:15%;">照合項目</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:11%;">確認申請書</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:11%;">立面図</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:11%;">矩計図</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:11%;">断面図</th>
+                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1; width:26%;">確定値・対応メモ</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:15%;">ステータス</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">最高の高さ</td>
-                        <td id="res_h_app_max" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_elev_max" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_kana_max" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_sec_max" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_h_max" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">最高の軒の高さ</td>
-                        <td id="res_h_app_eaves" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_elev_eaves" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_kana_eaves" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_sec_eaves" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_h_eaves" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">1階床高 (1FL)</td>
-                        <td id="res_h_app_1fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_elev_1fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_kana_1fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_sec_1fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_h_1fl" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">2階床高 (2FL)</td>
-                        <td id="res_h_app_2fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_elev_2fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_kana_2fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_sec_2fl" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_h_2fl" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
+                    <?php foreach ($height_rows as $rk => $rlabel): ?>
                     <tr>
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">階高 (1階/2階)</td>
-                        <td id="res_h_app_story" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_elev_story" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_kana_story" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_h_sec_story" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_h_story" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
+                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;"><?= htmlspecialchars($rlabel) ?></td>
+                        <?= renderCadSourceCell($rk, 'app', 'm') ?>
+                        <?= renderCadSourceCell($rk, 'elev', 'm') ?>
+                        <?= renderCadSourceCell($rk, 'kana', 'm') ?>
+                        <?= renderCadSourceCell($rk, 'sec', 'm') ?>
+                        <?= renderCadReviewCells($rk, $status_options) ?>
                     </tr>
+                    <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
@@ -257,40 +252,25 @@ $slot_files['elevation'] = getFirstValidFile($files_by_cat, ['cad_elevation', 'p
             <div style="font-weight:bold; font-size:11px; background:#e2e8f0; color:#1e293b; padding:3px 6px; border-radius:2px; margin-bottom:4px;">
                 2. 面積情報 照合表
             </div>
-            <table style="width:100%; border-collapse:collapse; text-align:center; font-size:11px; border:1px solid #cbd5e1;">
+            <table style="width:100%; border-collapse:collapse; font-size:11px; border:1px solid #cbd5e1;">
                 <thead>
                     <tr style="background:#f8fafc; color:#475569; border-bottom:1px solid #cbd5e1;">
-                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1;">照合項目</th>
-                        <th style="padding:4px; width:33%; border:1px solid #cbd5e1;">確認申請書</th>
-                        <th style="padding:4px; width:33%; border:1px solid #cbd5e1;">面積表 / 求積図</th>
-                        <th style="padding:4px; width:16%; border:1px solid #cbd5e1;">判定</th>
+                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1; width:15%;">照合項目</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:22%;">確認申請書</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:22%;">面積表 / 求積図</th>
+                        <th style="padding:4px; text-align:left; border:1px solid #cbd5e1; width:26%;">確定値・対応メモ</th>
+                        <th style="padding:4px; text-align:center; border:1px solid #cbd5e1; width:15%;">ステータス</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">建築面積</td>
-                        <td id="res_a_app_build" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_a_area_build" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_a_build" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">1階床面積</td>
-                        <td id="res_a_app_f1" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_a_area_f1" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_a_f1" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">2階床面積</td>
-                        <td id="res_a_app_f2" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_a_area_f2" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_a_f2" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
+                    <?php foreach ($area_rows as $rk => $rlabel): ?>
                     <tr>
-                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;">延べ面積</td>
-                        <td id="res_a_app_total" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_a_area_total" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_a_total" style="padding:5px; font-weight:bold; border:1px solid #cbd5e1;">-</td>
+                        <td style="padding:5px; text-align:left; font-weight:600; border:1px solid #cbd5e1;"><?= htmlspecialchars($rlabel) ?></td>
+                        <?= renderCadSourceCell($rk, 'app', '㎡') ?>
+                        <?= renderCadSourceCell($rk, 'area', '㎡') ?>
+                        <?= renderCadReviewCells($rk, $status_options) ?>
                     </tr>
+                    <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
@@ -303,37 +283,22 @@ $slot_files['elevation'] = getFirstValidFile($files_by_cat, ['cad_elevation', 'p
             <table style="width:100%; border-collapse:collapse; text-align:left; font-size:11px; border:1px solid #cbd5e1;">
                 <thead>
                     <tr style="background:#f8fafc; color:#475569; border-bottom:1px solid #cbd5e1;">
-                        <th style="padding:4px; width:25%; border:1px solid #cbd5e1;">項目</th>
-                        <th style="padding:4px; width:35%; border:1px solid #cbd5e1;">確認申請書</th>
-                        <th style="padding:4px; width:25%; border:1px solid #cbd5e1;">図面図枠 (立面等)</th>
-                        <th style="padding:4px; width:15%; text-align:center; border:1px solid #cbd5e1;">判定</th>
+                        <th style="padding:4px; width:15%; border:1px solid #cbd5e1;">項目</th>
+                        <th style="padding:4px; width:22%; border:1px solid #cbd5e1;">確認申請書</th>
+                        <th style="padding:4px; width:22%; border:1px solid #cbd5e1;">図面図枠 (立面等)</th>
+                        <th style="padding:4px; width:26%; border:1px solid #cbd5e1;">確定値・対応メモ</th>
+                        <th style="padding:4px; width:15%; text-align:center; border:1px solid #cbd5e1;">ステータス</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; font-weight:600; border:1px solid #cbd5e1;">工事名称</td>
-                        <td id="res_info_app_proj" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_info_cad_proj" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_info_proj" style="padding:5px; text-align:center; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; font-weight:600; border:1px solid #cbd5e1;">建築主</td>
-                        <td id="res_info_app_client" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_info_cad_client" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_info_client" style="padding:5px; text-align:center; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
-                    <tr style="border-bottom:1px solid #cbd5e1;">
-                        <td style="padding:5px; font-weight:600; border:1px solid #cbd5e1;">設計者</td>
-                        <td id="res_info_app_arch" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_info_cad_arch" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_info_arch" style="padding:5px; text-align:center; font-weight:bold; border:1px solid #cbd5e1;">-</td>
-                    </tr>
+                    <?php foreach ($info_rows as $rk => $rlabel): ?>
                     <tr>
-                        <td style="padding:5px; font-weight:600; border:1px solid #cbd5e1;">所在地 / 地名地番</td>
-                        <td id="res_info_app_loc" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_info_cad_loc" style="padding:5px; border:1px solid #cbd5e1;">-</td>
-                        <td id="res_judge_info_loc" style="padding:5px; text-align:center; font-weight:bold; border:1px solid #cbd5e1;">-</td>
+                        <td style="padding:5px; font-weight:600; border:1px solid #cbd5e1;"><?= htmlspecialchars($rlabel) ?></td>
+                        <?= renderCadSourceCell($rk, 'app', '') ?>
+                        <?= renderCadSourceCell($rk, 'cad', '') ?>
+                        <?= renderCadReviewCells($rk, $status_options) ?>
                     </tr>
+                    <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
