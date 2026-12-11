@@ -56,8 +56,8 @@ function get_google_drive_service() {
 
     $client = new Google\Client();
     $client->setHttpClient(new \GuzzleHttp\Client([
-        'timeout' => 3.0,
-        'connect_timeout' => 2.0,
+        'timeout' => 15.0,
+        'connect_timeout' => 3.0,
     ]));
     $client->setAuthConfig($credentials_path);
     $client->addScope(Google\Service\Drive::DRIVE);
@@ -481,7 +481,65 @@ function check_google_drive_connection($force = false) {
 }
 
 /**
- * uploads/ に保存されている未転送ファイルをGoogle Driveへ自動同期し、DBと物理ファイルをクリーンアップする
+ * 単一のローカル一時ファイル (uploads/...) を Google Drive へ転送し、成功時は物理ファイルを削除して Drive ID を返す
+ */
+function _sync_one_local_file_to_drive($pdo, $pid, $local_path, $upload_name) {
+    $full_local_path = __DIR__ . '/' . $local_path;
+    if (!file_exists($full_local_path)) {
+        error_log("Local file to sync not found: " . $full_local_path);
+        return null;
+    }
+
+    $folder_id = get_or_create_project_drive_folder($pdo, $pid);
+
+    $mime_type = 'application/octet-stream';
+    $ext = strtolower(pathinfo($upload_name, PATHINFO_EXTENSION));
+    $mime_map = [
+        'pdf' => 'application/pdf',
+        'png' => 'image/png',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'gif' => 'image/gif',
+        'webp' => 'image/webp',
+        'zip' => 'application/zip',
+        'dxf' => 'application/dxf',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'xls' => 'application/vnd.ms-excel',
+    ];
+    if (isset($mime_map[$ext])) {
+        $mime_type = $mime_map[$ext];
+    }
+
+    $drive_file_id = upload_to_google_drive_folder($full_local_path, $upload_name, $mime_type, $folder_id);
+    if (empty($drive_file_id)) {
+        return null;
+    }
+
+    if (file_exists($full_local_path)) {
+        unlink($full_local_path);
+    }
+
+    // 空になったディレクトリのクリーンアップ
+    $parent_dir = dirname($full_local_path);
+    if ($parent_dir !== __DIR__ . '/uploads' && is_dir($parent_dir)) {
+        $files = array_diff(scandir($parent_dir), ['.', '..']);
+        if (empty($files)) {
+            rmdir($parent_dir);
+            $grandparent_dir = dirname($parent_dir);
+            if ($grandparent_dir !== __DIR__ . '/uploads' && is_dir($grandparent_dir)) {
+                $gp_files = array_diff(scandir($grandparent_dir), ['.', '..']);
+                if (empty($gp_files)) {
+                    rmdir($grandparent_dir);
+                }
+            }
+        }
+    }
+
+    return $drive_file_id;
+}
+
+/**
+ * uploads/ に保存されている未転送ファイル（図書スロット・チャット添付・見積書PDF）をGoogle Driveへ自動同期し、DBと物理ファイルをクリーンアップする
  * @param PDO $pdo
  * @param int|null $project_id 指定案件のみ同期。高度な自動同期のために利用
  */
@@ -491,69 +549,53 @@ function sync_local_files_to_google_drive($pdo, $project_id = null) {
     }
 
     try {
+        // 1. project_files (スロット図書・成果物)
         if ($project_id) {
-            $stmt = $pdo->prepare("SELECT * FROM project_files WHERE project_id = :pid AND drive_file_id LIKE 'uploads/%'");
+            $stmt = $pdo->prepare("SELECT id, project_id, file_name, drive_file_id FROM project_files WHERE project_id = :pid AND drive_file_id LIKE 'uploads/%' LIMIT 20");
             $stmt->execute(['pid' => $project_id]);
         } else {
-            $stmt = $pdo->prepare("SELECT * FROM project_files WHERE drive_file_id LIKE 'uploads/%'");
-            $stmt->execute();
+            $stmt = $pdo->query("SELECT id, project_id, file_name, drive_file_id FROM project_files WHERE drive_file_id LIKE 'uploads/%' LIMIT 20");
         }
-        $local_files = $stmt->fetchAll();
-
-        foreach ($local_files as $file) {
-            $file_id = $file['id'];
-            $pid = $file['project_id'];
-            $local_path = $file['drive_file_id']; // 'uploads/...'
-            $full_local_path = __DIR__ . '/' . $local_path;
-
-            if (!file_exists($full_local_path)) {
-                error_log("Local file to sync not found: " . $full_local_path);
-                continue;
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $file) {
+            $did = _sync_one_local_file_to_drive($pdo, $file['project_id'], $file['drive_file_id'], $file['file_name']);
+            if (!empty($did)) {
+                $pdo->prepare("UPDATE project_files SET drive_file_id = :did WHERE id = :id")
+                    ->execute(['did' => $did, 'id' => $file['id']]);
+                error_log("Successfully synced project_files to Google Drive: {$file['file_name']} (Project ID: {$file['project_id']})");
             }
+        }
 
-            // Google Drive上にフォルダを確保
-            $folder_id = get_or_create_project_drive_folder($pdo, $pid);
+        // 2. messages (チャット添付ファイル)
+        if ($project_id) {
+            $stmtM = $pdo->prepare("SELECT id, project_id, file_path FROM messages WHERE project_id = :pid AND file_path LIKE 'uploads/%' LIMIT 20");
+            $stmtM->execute(['pid' => $project_id]);
+        } else {
+            $stmtM = $pdo->query("SELECT id, project_id, file_path FROM messages WHERE file_path LIKE 'uploads/%' LIMIT 20");
+        }
+        foreach ($stmtM->fetchAll(PDO::FETCH_ASSOC) as $msg) {
+            $orig_name = preg_replace('/^\d+_[0-9a-f]+_/', '', basename($msg['file_path']));
+            $did = _sync_one_local_file_to_drive($pdo, $msg['project_id'], $msg['file_path'], $orig_name);
+            if (!empty($did)) {
+                $pdo->prepare("UPDATE messages SET file_path = :did WHERE id = :id")
+                    ->execute(['did' => $did, 'id' => $msg['id']]);
+                error_log("Successfully synced message file to Google Drive: {$orig_name} (Project ID: {$msg['project_id']})");
+            }
+        }
 
-            // MimeTypeの推測
-            $mime_type = 'application/octet-stream';
-            $ext = strtolower(pathinfo($file['file_name'], PATHINFO_EXTENSION));
-            if ($ext === 'pdf') $mime_type = 'application/pdf';
-            elseif ($ext === 'png') $mime_type = 'image/png';
-            elseif ($ext === 'jpg' || $ext === 'jpeg') $mime_type = 'image/jpeg';
-            elseif ($ext === 'zip') $mime_type = 'application/zip';
-
-            // Google Driveへアップロード
-            $drive_file_id = upload_to_google_drive_folder($full_local_path, $file['file_name'], $mime_type, $folder_id);
-
-            if (!empty($drive_file_id)) {
-                // DBのレコードを更新
-                $stmtUpdate = $pdo->prepare("UPDATE project_files SET drive_file_id = :did WHERE id = :id");
-                $stmtUpdate->execute(['did' => $drive_file_id, 'id' => $file_id]);
-
-                // ローカルの物理ファイルを削除
-                if (file_exists($full_local_path)) {
-                    unlink($full_local_path);
-                }
-
-                // 空になったディレクトリのクリーンアップ
-                $parent_dir = dirname($full_local_path);
-                if ($parent_dir !== __DIR__ . '/uploads' && is_dir($parent_dir)) {
-                    // 案件フォルダが空なら削除
-                    $files = array_diff(scandir($parent_dir), ['.', '..']);
-                    if (empty($files)) {
-                        rmdir($parent_dir);
-
-                        // 顧客フォルダが空なら削除
-                        $grandparent_dir = dirname($parent_dir);
-                        if ($grandparent_dir !== __DIR__ . '/uploads' && is_dir($grandparent_dir)) {
-                            $gp_files = array_diff(scandir($grandparent_dir), ['.', '..']);
-                            if (empty($gp_files)) {
-                                rmdir($grandparent_dir);
-                            }
-                        }
-                    }
-                }
-                error_log("Successfully synced local file to Google Drive: {$file['file_name']} (Project ID: {$pid})");
+        // 3. estimates (見積書PDF)
+        if ($project_id) {
+            $stmtE = $pdo->prepare("SELECT id, project_id, pdf_drive_file_id FROM estimates WHERE project_id = :pid AND pdf_drive_file_id LIKE 'uploads/%' LIMIT 10");
+            $stmtE->execute(['pid' => $project_id]);
+        } else {
+            $stmtE = $pdo->query("SELECT id, project_id, pdf_drive_file_id FROM estimates WHERE pdf_drive_file_id LIKE 'uploads/%' LIMIT 10");
+        }
+        foreach ($stmtE->fetchAll(PDO::FETCH_ASSOC) as $est) {
+            $orig_name = preg_replace('/^\d+_[0-9a-f]+_/', '', basename($est['pdf_drive_file_id']));
+            $did = _sync_one_local_file_to_drive($pdo, $est['project_id'], $est['pdf_drive_file_id'], $orig_name);
+            if (!empty($did)) {
+                $pdo->prepare("UPDATE estimates SET pdf_drive_file_id = :did WHERE id = :id")
+                    ->execute(['did' => $did, 'id' => $est['id']]);
+                error_log("Successfully synced estimate PDF to Google Drive: {$orig_name} (Project ID: {$est['project_id']})");
             }
         }
     } catch (Exception $e) {
