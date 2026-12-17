@@ -1,6 +1,6 @@
 <?php
 // functions.php
-define('SYSTEM_VERSION', 'v1.6.88');
+define('SYSTEM_VERSION', 'v1.6.89');
 
 
 
@@ -211,7 +211,8 @@ function sendSystemEmail($to, $subject, $body) {
         }
     }
 
-    mb_language("Japanese");
+    // UTF-8メールを正しく送信するため mb_language("uni") を使用（"Japanese" だと ISO-2022-JP 変換され UTF-8 ヘッダと矛盾する）
+    mb_language("uni");
     mb_internal_encoding("UTF-8");
     
     $fromAddress = "system@thanks.work";
@@ -223,11 +224,15 @@ function sendSystemEmail($to, $subject, $body) {
     $headers .= "MIME-Version: 1.0\r\n";
     $headers .= "Content-Type: text/plain; charset=UTF-8\r\n";
     $headers .= "Content-Transfer-Encoding: 8bit\r\n";
-    $headers .= "X-Mailer: SystemMail/1.0\r\n";
+    $headers .= "X-Mailer: SystemMail/1.0";
     
     // -f パラメータで Envelope From (Return-Path) を明示し、SPF/DMARC 認証を PASS させて迷惑メール隔離を防止
     $additionalParams = "-f " . $fromAddress;
-    return mb_send_mail($to, $subject, $body, $headers, $additionalParams);
+    $ok = mb_send_mail($to, $subject, $body, $headers, $additionalParams);
+    if (!$ok) {
+        error_log("sendSystemEmail failed: to={$to}, subject={$subject}");
+    }
+    return $ok;
 }
 
 

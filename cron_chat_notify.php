@@ -30,9 +30,12 @@ foreach ($rows as $row) {
         (string)($row['message_text'] ?? ''),
         $pdo
     );
+    $ts = date('Y-m-d H:i:s');
+    echo "[{$ts}] Dispatched project_id={$row['project_id']} thread={$row['thread_type']} sender_role={$row['sender_role_group']} sender_id={$row['sender_id']}\n";
     $sentCount++;
 }
 
-if (php_sapi_name() === 'cli') {
-    echo "cron_chat_notify completed. Sent {$sentCount} queued notifications.\n";
+if (php_sapi_name() === 'cli' && $sentCount > 0) {
+    $ts = date('Y-m-d H:i:s');
+    echo "[{$ts}] cron_chat_notify completed. Sent {$sentCount} queued notifications.\n";
 }
