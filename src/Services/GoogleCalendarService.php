@@ -104,8 +104,54 @@ class GoogleCalendarService
 
     /**
      * Synchronize a project's forecast/actual milestones to Google Calendar.
+     * ※ スケジュール管理を Meta Muse へ移行したため、カレンダー同期は無効化済み
      */
     public function syncProjectEvents(int $projectId)
+    {
+        return;
+    }
+
+    /**
+     * 指定日以降の「設計サポートカレンダー」上の予定を一括削除する
+     */
+    public function deleteEventsFromDate(string $fromDate = '2026-12-18'): array
+    {
+        if (!$this->service || !$this->calendarId) {
+            return ['ok' => false, 'error' => 'Google Calendar service is not authenticated', 'deleted' => 0];
+        }
+
+        $deleted = 0;
+        $errors = [];
+        $pageToken = null;
+        do {
+            $opt = [
+                'timeMin' => $fromDate . 'T00:00:00+09:00',
+                'singleEvents' => true,
+                'maxResults' => 250,
+            ];
+            if ($pageToken) {
+                $opt['pageToken'] = $pageToken;
+            }
+            $res = $this->service->events->listEvents($this->calendarId, $opt);
+            foreach ($res->getItems() as $ev) {
+                $startDate = $ev->getStart() ? ($ev->getStart()->getDate() ?: substr((string)$ev->getStart()->getDateTime(), 0, 10)) : '';
+                if ($startDate !== '' && strcmp($startDate, $fromDate) < 0) {
+                    continue; // 昨日以前から今日に跨る予定は残す
+                }
+                try {
+                    $this->service->events->delete($this->calendarId, $ev->getId());
+                    $deleted++;
+                } catch (Exception $e) {
+                    $errors[] = $ev->getSummary() . ': ' . $e->getMessage();
+                }
+            }
+            $pageToken = $res->getNextPageToken();
+        } while ($pageToken);
+
+        return ['ok' => true, 'calendar_id' => $this->calendarId, 'deleted' => $deleted, 'errors' => $errors];
+    }
+
+    private function _unusedLegacySyncProjectEvents(int $projectId)
     {
         if (!$this->service || !$this->calendarId) return;
 
