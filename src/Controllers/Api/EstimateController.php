@@ -194,13 +194,21 @@ class EstimateController
                 throw new \Exception("見積もりデータの保存に失敗しました。");
             }
 
+            $isFormal = isset($_POST['is_formal']) && $_POST['is_formal'] === '1';
+            $isAdditional = isset($_POST['is_additional']) && $_POST['is_additional'] === '1';
+
             // 1.5. 金銭ステータスの更新
-            // projects.initial_est_amount が未設定(0 or NULL)の場合のみ初期見積額を自動設定
+            // 初回見積もりPDF発行・再発行時は initial_est_amount を常に最新金額へ更新する（未設定時のフォールバック含む）
             $stmtCheckInit = $pdo->prepare("SELECT initial_est_amount FROM projects WHERE id = :pid");
             $stmtCheckInit->execute(['pid' => $projectId]);
             $currentInitAmt = $stmtCheckInit->fetchColumn();
-            if (empty($currentInitAmt) || (int)$currentInitAmt === 0) {
+            if ((!$isFormal && !$isAdditional) || empty($currentInitAmt) || (int)$currentInitAmt === 0) {
                 $totalPrice = (int)($_POST['total_price'] ?? 0);
+                if ($totalPrice <= 0) {
+                    $stmtLastEst = $pdo->prepare("SELECT total_price FROM estimates WHERE project_id = :pid ORDER BY id DESC LIMIT 1");
+                    $stmtLastEst->execute(['pid' => $projectId]);
+                    $totalPrice = (int)$stmtLastEst->fetchColumn();
+                }
                 if ($totalPrice > 0) {
                     $tax = round($totalPrice * 0.1);
                     $grandTotal = $totalPrice + $tax;
@@ -210,7 +218,6 @@ class EstimateController
             }
 
             // is_formal = 1 の場合、本見積額 (formal_est_amount) と本見積日 (formal_est_date) を更新
-            $isFormal = isset($_POST['is_formal']) && $_POST['is_formal'] === '1';
             if ($isFormal) {
                 $totalPrice = (int)($_POST['total_price'] ?? 0);
                 if ($totalPrice <= 0) {
